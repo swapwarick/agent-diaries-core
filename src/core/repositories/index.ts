@@ -1,4 +1,7 @@
-import { StorageManager, defaultStorageManager } from "../storage/StorageManager";
+import {
+  StorageManager,
+  defaultStorageManager,
+} from "../storage/StorageManager";
 import { EventBus, defaultEventBus } from "../events/EventBus";
 import {
   WorkflowRecord,
@@ -12,6 +15,7 @@ import {
   MetricRecord,
   AggregatedMetrics,
   ProviderHealthRecord,
+  WorkflowCheckpoint,
 } from "../../shared/types";
 import { WorkflowStateMachine } from "../state/WorkflowStateMachine";
 import { randomUUID } from "crypto";
@@ -74,7 +78,10 @@ export class WorkflowRepository {
       const wf = await this.storageManager.getPersistence().getWorkflow(id);
       if (!wf) throw new Error(`Workflow "${id}" not found.`);
 
-      WorkflowStateMachine.validateTransition(wf.state, WorkflowState.COMPLETED);
+      WorkflowStateMachine.validateTransition(
+        wf.state,
+        WorkflowState.COMPLETED,
+      );
 
       const now = Date.now();
       wf.state = WorkflowState.COMPLETED;
@@ -113,7 +120,10 @@ export class WorkflowRepository {
       const wf = await this.storageManager.getPersistence().getWorkflow(id);
       if (!wf) throw new Error(`Workflow "${id}" not found.`);
 
-      WorkflowStateMachine.validateTransition(wf.state, WorkflowState.CANCELLED);
+      WorkflowStateMachine.validateTransition(
+        wf.state,
+        WorkflowState.CANCELLED,
+      );
 
       wf.state = WorkflowState.CANCELLED;
       wf.updatedAt = Date.now();
@@ -138,7 +148,9 @@ export class WorkflowRepository {
   }
 
   /** Finds a previously completed reusable workflow by signature. */
-  async findReusableWorkflow(signature: string): Promise<WorkflowRecord | null> {
+  async findReusableWorkflow(
+    signature: string,
+  ): Promise<WorkflowRecord | null> {
     const list = await this.storageManager
       .getPersistence()
       .listWorkflows({ signature, state: WorkflowState.COMPLETED });
@@ -157,6 +169,36 @@ export class WorkflowRepository {
     filter?: Partial<WorkflowRecord>,
   ): Promise<WorkflowRecord[]> {
     return this.storageManager.getPersistence().listWorkflows(filter);
+  }
+
+  /** Loads one workflow record by ID. */
+  async getWorkflow(id: string): Promise<WorkflowRecord | null> {
+    return this.storageManager.getPersistence().getWorkflow(id);
+  }
+
+  /** Stores a completed or failed step result for workflow resumption. */
+  async saveCheckpoint(checkpoint: WorkflowCheckpoint): Promise<void> {
+    const persistence = this.storageManager.getPersistence();
+    if (!persistence.saveWorkflowCheckpoint) {
+      throw new Error(
+        "The configured persistence provider does not support workflow checkpoints.",
+      );
+    }
+    await persistence.saveWorkflowCheckpoint(checkpoint);
+  }
+
+  /** Loads a previously persisted step result, if available. */
+  async getCheckpoint(
+    workflowId: string,
+    stepId: string,
+  ): Promise<WorkflowCheckpoint | null> {
+    const persistence = this.storageManager.getPersistence();
+    if (!persistence.getWorkflowCheckpoint) {
+      throw new Error(
+        "The configured persistence provider does not support workflow checkpoints.",
+      );
+    }
+    return persistence.getWorkflowCheckpoint(workflowId, stepId);
   }
 }
 
@@ -225,9 +267,7 @@ export class DiaryRepository {
 
     if (!options?.includeExpired) {
       const now = Date.now();
-      entries = entries.filter(
-        (r) => !r.ttlMs || now - r.timestamp <= r.ttlMs,
-      );
+      entries = entries.filter((r) => !r.ttlMs || now - r.timestamp <= r.ttlMs);
     }
 
     if (options?.status) {
@@ -287,9 +327,7 @@ export class TraceRepository {
  * Domain repository managing sequenced timeline audit log events.
  */
 export class TimelineRepository {
-  constructor(
-    private storageManager: StorageManager = defaultStorageManager,
-  ) {}
+  constructor(private storageManager: StorageManager = defaultStorageManager) {}
 
   /** Appends a timeline audit event. */
   async appendEvent(
@@ -324,9 +362,7 @@ export class TimelineRepository {
  * Domain repository managing metrics recording and aggregation.
  */
 export class MetricsRepository {
-  constructor(
-    private storageManager: StorageManager = defaultStorageManager,
-  ) {}
+  constructor(private storageManager: StorageManager = defaultStorageManager) {}
 
   /** Records a metric value. */
   async recordMetric(
@@ -383,9 +419,7 @@ export class MetricsRepository {
 export class ProviderRepository {
   private healthRecords = new Map<string, ProviderHealthRecord[]>();
 
-  constructor(
-    private eventBus: EventBus = defaultEventBus,
-  ) {}
+  constructor(private eventBus: EventBus = defaultEventBus) {}
 
   /** Records provider latency. */
   async recordProviderLatency(
@@ -420,7 +454,9 @@ export class ProviderRepository {
   }
 
   /** Loads provider health records. */
-  async loadProviderHealth(providerName: string): Promise<ProviderHealthRecord[]> {
+  async loadProviderHealth(
+    providerName: string,
+  ): Promise<ProviderHealthRecord[]> {
     return this.healthRecords.get(providerName) || [];
   }
 }

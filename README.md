@@ -28,11 +28,11 @@ When 50 agents run concurrently, they repeatedly fetch identical web pages, exec
 
 ## ⚡ The Solution
 
-**Agent Diaries** is a lightweight, framework-agnostic coordination layer that guarantees **exactly-once execution** for your AI agents.
+**Agent Diaries** is a lightweight, framework-agnostic coordination layer that deduplicates agent work and coordinates concurrent execution.
 
 ### Core Benefits
 
-- 🎯 **Exactly-Once Execution:** Guarantee tasks execute only once, no matter how many agents attempt them concurrently.
+- 🎯 **Concurrent Deduplication:** Coordinate competing workers and reuse successful results for matching tasks.
 - 🌐 **Distributed Coordination:** Safely coordinate agents across processes, worker nodes, or serverless functions with zero-polling FIFO mutexes.
 - 🚫 **Duplicate Prevention:** Intercept and deduplicate identical LLM calls, web scrapes, and API requests before they happen.
 - 🚀 **Multi-Tiered LRU Caching:** Automatic bounded in-memory L1 cache with configurable eviction prevents memory bloat and delivers sub-millisecond lookups.
@@ -71,7 +71,7 @@ const summary = await diary.executeOnce("research:openai-q4-2024", async () => {
 });
 ```
 
-> `executeOnce` — if this task already ran, returns the cached result. If another agent is running it right now, waits, then returns their result. If it's new, runs your function exactly once.
+> `executeOnce` — if this task already completed, returns the stored result. If another agent is running it, waits for the result. If it is new, claims and executes it. For external side effects, use the service's idempotency key as well: a process can stop after the side effect but before saving its result.
 
 ---
 
@@ -208,6 +208,19 @@ const newTasks     = await diary.filterNewTasks(taskList);
 const claimedList  = await diary.batchClaimTasks(taskTitles);
 ```
 
+### Resumable Workflows
+
+`WorkflowCoordinator.executeWorkflowSteps()` checkpoints each successful step. On retry, completed step results are loaded from persistence and later steps continue from that point:
+
+```typescript
+const output = await coordinator.executeWorkflowSteps(workflow.id, "worker-1", [
+  { id: "fetch", run: async (input: { url: string }) => fetchPage(input.url) },
+  { id: "summarize", run: async (_input, previous) => summarize(previous.fetch) },
+], { url: "https://example.com" });
+```
+
+Keep step IDs stable across retries. A side effect may succeed just before a process stops, before the checkpoint is saved; forward `ctx.idempotencyKey` (or a stable key derived from the workflow and step IDs) to external APIs that support idempotency keys.
+
 ---
 
 ### Distributed Backends (Redis, PostgreSQL, MongoDB, SQLite)
@@ -219,12 +232,75 @@ import { StorageManager } from "@agent-diaries/core";
 import { RedisCacheProvider, RedisLockProvider } from "@agent-diaries/core/redis";
 
 const storageManager = new StorageManager({
-  cache: new RedisCacheProvider(redisClient),
-  lock: new RedisLockProvider(redisClient),
+  cache: new RedisCacheProvider({ client: redisClient }),
+  lock: new RedisLockProvider({ client: redisClient }),
 });
 
-const diary = new AgentDiary({ agentId: "distributed-agent", storageManager });
 ```
+
+The Redis providers require the optional `ioredis` peer dependency. Cache entries are JSON-encoded and support per-entry TTLs in milliseconds. Locks use token-checked Redis leases and renew their default 30-second lease while `withLock()` is running.
+
+For durable workflow records, provide a `pg` Pool to PostgreSQL providers:
+
+```typescript
+import { Pool } from "pg";
+import { StorageManager } from "@agent-diaries/core";
+import { PostgresPersistenceProvider, PostgresLockProvider } from "@agent-diaries/core/postgres";
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const storageManager = new StorageManager({
+  persistence: new PostgresPersistenceProvider({ pool }),
+  lock: new PostgresLockProvider({ pool }),
+});
+```
+
+PostgreSQL creates its tables and indexes on first use. Supply a shared pool when you want to manage database connections yourself; alternatively, pass `connectionString` and call each provider's `close()` method during shutdown.
+
+### Runtime Guardrails and Cancellation
+
+The runtime can cap process concurrency and reject runs whose agent cost estimate exceeds a configured per-run or runtime-session budget:
+
+```typescript
+const runtime = new AgentRuntime({
+  maxConcurrentRuns: 8,
+  maxEstimatedCostPerRunUSD: 0.05,
+  maxEstimatedSessionCostUSD: 2,
+});
+
+const result = await runtime.run("research-agent", input, {
+  signal: abortController.signal,
+  idempotencyKey: `request:${requestId}`,
+});
+```
+
+Cost limits depend on `agent.estimateCost()` and count estimates for accepted runs. Tool implementations can forward `ToolContext.idempotencyKey` to external APIs that support idempotency. These controls do not replace provider-side rate limits or actual billing reconciliation.
+
+### MCP Tool Adapter
+
+Adapt tools returned by an MCP server into Agent Diaries tools and register them with the runtime:
+
+```typescript
+import { adaptMcpTools } from "@agent-diaries/core/adapters/mcp";
+
+const tools = adaptMcpTools(mcpClient, serverToolDefinitions);
+for (const tool of tools) runtime.registerTool(tool);
+```
+
+Pass permission scopes in each MCP definition when using runtime permission checks. The adapter forwards cancellation signals and returns MCP structured content when available.
+
+### OpenTelemetry Export
+
+Forward recorded spans to the OpenTelemetry API without adding it as a required dependency:
+
+```typescript
+import { context, trace } from "@opentelemetry/api";
+import { OpenTelemetryBridge } from "@agent-diaries/core/core";
+
+const bridge = new OpenTelemetryBridge({ context, trace }, eventBus);
+// Call bridge.dispose() during shutdown.
+```
+
+The bridge starts spans from recorded span events, preserves parent relationships while their records are buffered, and exports status and primitive attributes. Install `@opentelemetry/api` in the host application.
 
 ---
 

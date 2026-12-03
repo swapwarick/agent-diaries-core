@@ -7,6 +7,7 @@ export * from "./plugins/PluginRegistry";
 export * from "./repositories";
 export * from "./coordinator/WorkflowCoordinator";
 export * from "./tracing/TracingService";
+export * from "./tracing/OpenTelemetryBridge";
 export * from "./metrics/MetricsEngine";
 export * from "./timeline/TimelineService";
 export * from "./providers/SearchOrchestrator";

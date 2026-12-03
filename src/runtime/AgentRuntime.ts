@@ -72,6 +72,20 @@ export interface AgentRuntimeOptions {
   metricsEngine?: MetricsEngine;
   /** Logger. Defaults to `ConsoleRuntimeLogger`. */
   logger?: RuntimeLogger;
+  /** Maximum number of concurrent agent runs accepted by this process. */
+  maxConcurrentRuns?: number;
+  /** Maximum estimated USD cost accepted for one run. */
+  maxEstimatedCostPerRunUSD?: number;
+  /** Maximum cumulative estimated USD cost accepted for this runtime instance. */
+  maxEstimatedSessionCostUSD?: number;
+}
+
+/** Raised before execution when a configured runtime policy would be exceeded. */
+export class RuntimePolicyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RuntimePolicyError";
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -111,8 +125,25 @@ export class AgentRuntime {
   private readonly _env: ExecutionEnvironment;
   private readonly _lifecycle: AgentLifecycle;
   private readonly _metricsCollector: RuntimeMetricsCollector;
+  private readonly _maxConcurrentRuns?: number;
+  private readonly _maxEstimatedCostPerRunUSD?: number;
+  private readonly _maxEstimatedSessionCostUSD?: number;
+  private _activeRuns = 0;
+  private _estimatedSessionCostUSD = 0;
 
   constructor(opts: AgentRuntimeOptions = {}) {
+    for (const [name, value] of Object.entries({
+      maxConcurrentRuns: opts.maxConcurrentRuns,
+      maxEstimatedCostPerRunUSD: opts.maxEstimatedCostPerRunUSD,
+      maxEstimatedSessionCostUSD: opts.maxEstimatedSessionCostUSD,
+    })) {
+      if (value !== undefined && (!Number.isFinite(value) || value < 0)) {
+        throw new RangeError(`[AgentRuntime] ${name} must be a finite non-negative number.`);
+      }
+    }
+    this._maxConcurrentRuns = opts.maxConcurrentRuns;
+    this._maxEstimatedCostPerRunUSD = opts.maxEstimatedCostPerRunUSD;
+    this._maxEstimatedSessionCostUSD = opts.maxEstimatedSessionCostUSD;
     const envOpts: ExecutionEnvironmentOptions = {
       eventBus: opts.eventBus,
       tracingService: opts.tracingService,
@@ -189,7 +220,37 @@ export class AgentRuntime {
     input: TIn,
     opts?: AgentLifecycleOptions,
   ): Promise<AgentResult<TOut>> {
-    return this._lifecycle.run<TIn, TOut>(agentId, input, opts);
+    if (this._maxConcurrentRuns !== undefined && this._activeRuns >= this._maxConcurrentRuns) {
+      throw new RuntimePolicyError(`Maximum concurrent agent runs (${this._maxConcurrentRuns}) reached.`);
+    }
+    const agent = this._env.agents.get(agentId);
+    let estimatedUSD: number | undefined;
+    if (agent) {
+      try {
+        estimatedUSD = agent.estimateCost(input).estimatedUSD;
+      } catch (error) {
+        throw new RuntimePolicyError(`Could not estimate cost for agent "${agentId}": ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (estimatedUSD !== undefined && (!Number.isFinite(estimatedUSD) || estimatedUSD < 0)) {
+        throw new RuntimePolicyError(`Agent "${agentId}" returned an invalid cost estimate.`);
+      }
+    }
+    if (estimatedUSD !== undefined) {
+      if (this._maxEstimatedCostPerRunUSD !== undefined && estimatedUSD > this._maxEstimatedCostPerRunUSD) {
+        throw new RuntimePolicyError(`Estimated run cost $${estimatedUSD.toFixed(4)} exceeds the per-run budget of $${this._maxEstimatedCostPerRunUSD.toFixed(4)}.`);
+      }
+      if (this._maxEstimatedSessionCostUSD !== undefined && this._estimatedSessionCostUSD + estimatedUSD > this._maxEstimatedSessionCostUSD) {
+        throw new RuntimePolicyError(`Estimated session cost would exceed the $${this._maxEstimatedSessionCostUSD.toFixed(4)} budget.`);
+      }
+    }
+
+    this._activeRuns++;
+    if (estimatedUSD !== undefined) this._estimatedSessionCostUSD += estimatedUSD;
+    try {
+      return await this._lifecycle.run<TIn, TOut>(agentId, input, opts);
+    } finally {
+      this._activeRuns--;
+    }
   }
 
   // ---------------------------------------------------------------------------

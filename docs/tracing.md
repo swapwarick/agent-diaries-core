@@ -58,6 +58,21 @@ runTracedAgentTask();
 ## Architecture Integration
 
 ```
+
+## OpenTelemetry Bridge
+
+`OpenTelemetryBridge` subscribes to the `TraceRecorded` event and forwards span starts, parent context, end times, statuses, and attributes to an OpenTelemetry API tracer. The core package does not require an OpenTelemetry dependency; pass the `context` and `trace` APIs from your application:
+
+```typescript
+import { context, trace } from "@opentelemetry/api";
+import { OpenTelemetryBridge } from "@agent-diaries/core/core";
+
+const bridge = new OpenTelemetryBridge({ context, trace }, eventBus);
+// On shutdown:
+bridge.dispose();
+```
+
+Finished spans are kept in a bounded buffer (5,000 by default) to preserve parent relationships for recently recorded child spans. Increase the limit through the constructor's final argument when workflows have unusually large traces.
 ┌────────────────────────┐
 │     Agent Operation    │
 └───────────┬────────────┘
