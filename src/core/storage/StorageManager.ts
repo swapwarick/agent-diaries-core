@@ -1,4 +1,5 @@
 import { CacheProvider, LockProvider, PersistenceProvider } from "./contracts";
+import { WorkflowCheckpoint } from "../../shared/types";
 import {
   MemoryCacheProvider,
   MemoryLockProvider,
@@ -69,6 +70,16 @@ export class StorageAdapterBridge
 
   async listWorkflows(): Promise<any[]> {
     return [];
+  }
+
+  async saveWorkflowCheckpoint(checkpoint: WorkflowCheckpoint): Promise<void> {
+    const key = `workflow_checkpoint_${encodeURIComponent(checkpoint.workflowId)}:${encodeURIComponent(checkpoint.stepId)}`;
+    await this.set(key, checkpoint);
+  }
+
+  async getWorkflowCheckpoint(workflowId: string, stepId: string): Promise<WorkflowCheckpoint | null> {
+    const key = `workflow_checkpoint_${encodeURIComponent(workflowId)}:${encodeURIComponent(stepId)}`;
+    return this.get(key);
   }
 
   async saveTrace(trace: any): Promise<void> {

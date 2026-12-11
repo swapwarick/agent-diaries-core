@@ -26,6 +26,8 @@ export interface AgentDiariesPlugin {
     handler: (payload: any) => void | Promise<void>;
   }>;
   initialize?: (context: PluginContext) => void | Promise<void>;
+  /** Releases resources created by this plugin. */
+  shutdown?: () => void | Promise<void>;
 }
 
 /**
@@ -82,6 +84,24 @@ export class PluginRegistry {
       }
     }
     this.initialized = true;
+  }
+
+  /** Shuts down initialized plugins in reverse registration order. */
+  public async shutdownAll(): Promise<void> {
+    const errors: unknown[] = [];
+    for (const plugin of Array.from(this.plugins.values()).reverse()) {
+      try {
+        await plugin.shutdown?.();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    this.initialized = false;
+    if (errors.length)
+      throw new AggregateError(
+        errors,
+        "One or more plugins failed to shut down.",
+      );
   }
 
   /** Returns whether plugins have been initialized. */
