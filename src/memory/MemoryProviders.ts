@@ -8,6 +8,7 @@ import {
   TraceRecord,
   TimelineEvent,
   MetricRecord,
+  WorkflowCheckpoint,
 } from "../shared/types";
 import { randomUUID } from "crypto";
 
@@ -153,6 +154,16 @@ export class MemoryPersistenceProvider implements PersistenceProvider {
   private timeline: TimelineEvent[] = [];
   private metrics: MetricRecord[] = [];
   private reports = new Map<string, any>();
+  private checkpoints = new Map<string, WorkflowCheckpoint>();
+
+  async saveWorkflowCheckpoint(checkpoint: WorkflowCheckpoint): Promise<void> {
+    this.checkpoints.set(JSON.stringify([checkpoint.workflowId, checkpoint.stepId]), { ...checkpoint });
+  }
+
+  async getWorkflowCheckpoint(workflowId: string, stepId: string): Promise<WorkflowCheckpoint | null> {
+    const checkpoint = this.checkpoints.get(JSON.stringify([workflowId, stepId]));
+    return checkpoint ? { ...checkpoint } : null;
+  }
 
   async saveWorkflow(workflow: WorkflowRecord): Promise<void> {
     this.workflows.set(workflow.id, { ...workflow });

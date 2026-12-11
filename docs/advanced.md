@@ -79,5 +79,19 @@ Atomically attempts to claim ownership of a workflow for a specified worker inst
 ### `executeWorkflow(workflowId, workerId, fn)`
 Claims the workflow and runs `fn()`. Automatically manages state transitions (`RUNNING` → `COMPLETED` / `FAILED`), timing metrics, and timeline logs.
 
+### `executeWorkflowSteps(workflowId, workerId, steps, context?)`
+Runs sequential steps and stores each successful result as a durable checkpoint. If execution fails and the workflow is retried, completed steps are skipped and their outputs are passed to later steps in `previousResults`:
+
+```typescript
+const result = await coordinator.executeWorkflowSteps(workflow.id, "worker-1", [
+  { id: "fetch", run: async (input: { url: string }) => fetchPage(input.url) },
+  { id: "summarize", run: async (_input, previous) => summarize(previous.fetch) },
+], { url: "https://example.com" });
+```
+
+Use a persistence provider with checkpoint support (the built-in memory and PostgreSQL providers support it). Step IDs must remain stable between retries. Steps that call external services should still use that service's idempotency mechanism, because a process can stop after the side effect but before its checkpoint is written.
+
+`WorkflowCoordinator.cancelWorkflow(id)` marks the record cancelled and aborts a local run. Other workers notice the persisted cancellation on their next status poll (about once per second). Workflow callbacks and step functions receive an `AbortSignal`; they must pass it through to their I/O to stop promptly.
+
 ### `getWorkflowStatus(workflowId)`
 Retrieves current state metadata and execution details for a workflow.
