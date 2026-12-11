@@ -1,280 +1,418 @@
-<div align="center">
-  <h1>🧠 Agent Diaries Core</h1>
-  <p><strong>Stop AI agents from doing the same work twice.</strong></p>
-  <p>One function call. Any agent framework. Exactly-once execution across your entire swarm.</p>
+# Agent Diaries Core
 
-[![NPM Version](https://img.shields.io/npm/v/@agent-diaries/core?style=for-the-badge&logo=npm&color=CB3837)](https://www.npmjs.com/package/@agent-diaries/core)
-[![NPM Downloads](https://img.shields.io/npm/dm/@agent-diaries/core?style=for-the-badge&logo=npm&color=44CC11)](https://www.npmjs.com/package/@agent-diaries/core)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
-[![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Tests](https://img.shields.io/badge/Tests-191%2F191%20Passing-brightgreen?style=for-the-badge&logo=vitest&logoColor=white)](https://github.com/swapwarick/agent-diaries-core/actions)
+[![npm version](https://img.shields.io/npm/v/@agent-diaries/core)](https://www.npmjs.com/package/@agent-diaries/core)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-</div>
+Agent Diaries Core is a TypeScript toolkit for recording agent work and coordinating repeated tasks. It helps applications reuse completed results, keep task history, and coordinate callers through storage-backed locks.
 
----
+The library is framework independent. Use it with the agents, tools, and model providers you already have. Agent Diaries does not make model calls on your behalf.
 
-## 🛑 The Problem
+## Contents
 
-Autonomous agents duplicate work when scaling up.
+- [When to use it](#when-to-use-it)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Common use cases](#common-use-cases)
+- [Storage options](#storage-options)
+- [Workflow checkpoints](#workflow-checkpoints)
+- [Integrations](#integrations)
+- [Operational notes](#operational-notes)
+- [Documentation and examples](#documentation-and-examples)
+- [Development](#development)
 
-When 50 agents run concurrently, they repeatedly fetch identical web pages, execute redundant LLM reasoning, and trigger duplicate API calls.
+## When to use it
 
-- **Token & API Bloat:** You pay 50× the cost for 1× the result.
-- **Swarm Race Conditions:** Multiple agents attempt to process or mutate the same task at once.
-- **Memory Growth & OOM Risk:** Unbounded in-memory caches grow indefinitely as swarms run 24/7.
-- **Framework Blindness:** Frameworks like LangChain, AutoGen, CrewAI, or LlamaIndex lack cross-process coordination out of the box.
+Agent Diaries is useful when the same work can arrive more than once: a queue redelivers a message, multiple agents research the same topic, or a workflow retries after part of its work has completed.
 
----
+It provides:
 
-## ⚡ The Solution
+- Task history and result reuse through `AgentDiary`
+- Local file, memory, SQLite, MongoDB, Redis, and PostgreSQL storage adapters
+- Workflow coordination with per-step checkpoints and resume support
+- Runtime cancellation, concurrency limits, and estimated-cost limits
+- Integrations for LangChain, MCP tools, and OpenTelemetry tracing
 
-**Agent Diaries** is a lightweight, framework-agnostic coordination layer that guarantees **exactly-once execution** for your AI agents.
-
-### Core Benefits
-
-- 🎯 **Exactly-Once Execution:** Guarantee tasks execute only once, no matter how many agents attempt them concurrently.
-- 🌐 **Distributed Coordination:** Safely coordinate agents across processes, worker nodes, or serverless functions with zero-polling FIFO mutexes.
-- 🚫 **Duplicate Prevention:** Intercept and deduplicate identical LLM calls, web scrapes, and API requests before they happen.
-- 🚀 **Multi-Tiered LRU Caching:** Automatic bounded in-memory L1 cache with configurable eviction prevents memory bloat and delivers sub-millisecond lookups.
-- 📦 **Binary Serialization:** Built-in MessagePack encoding for compact network transmission and fast disk/DB persistence.
-- 💾 **Persistent History:** Store execution records in-memory, Redis, PostgreSQL, MongoDB, or SQLite so past work survives restarts.
-
----
-
-## 🚀 30-Second Quick Start
-
-### Installation
+## Install
 
 ```bash
 npm install @agent-diaries/core
 ```
 
-Zero required setup or external database drivers. Works in-memory out of the box.
+The package targets TypeScript and modern Node.js. Backend clients such as `ioredis`, `pg`, `mongodb`, and `better-sqlite3` are optional peer dependencies. Install the client for the backend you choose.
 
----
+## Quick start
 
-## 💡 One Memorable Code Example
+The default `AgentDiary` storage writes JSON files to `.agent-diaries` in the current working directory.
 
-Wrap any expensive agent operation in `executeOnce()`.
-
-```typescript
+```ts
 import { AgentDiary } from "@agent-diaries/core";
 
-const diary = new AgentDiary({ agentId: "research-agent" });
+const diary = new AgentDiary({ agentId: "researcher" });
 
-// 100 agents call executeOnce() concurrently.
-// Exactly 1 agent executes the LLM call. The remaining 99 reuse the cached result instantly.
-const summary = await diary.executeOnce("research:openai-q4-2024", async () => {
-  const page = await fetchWebPage("https://openai.com/blog/q4-2024");
-  return await summarizeWithLLM(page);
-});
-```
-
-> `executeOnce` — if this task already ran, returns the cached result. If another agent is running it right now, waits, then returns their result. If it's new, runs your function exactly once.
-
----
-
-## ⚡ Performance & Scalability Upgrades
-
-Agent Diaries is engineered for high-throughput multi-agent swarms:
-
-| Feature / Metric | Without Agent Diaries | With Agent Diaries | Performance Impact |
-|---|---|---|---|
-| **Hot Key Read Latency** | Direct Database / Network Roundtrip | In-Memory `O(1)` L1 Cache Hit | **< 1 ms (Sub-millisecond)** |
-| **Memory Footprint** | Unbounded growth (OOM leak risk) | Strictly bounded LRU eviction | **Guaranteed constant max memory** |
-| **Payload Size (Traces/State)** | Verbose UTF-8 JSON strings | Binary MessagePack buffers | **30–60% reduction in byte size** |
-| **Concurrency Locking** | Spinlocks / Polling loops (`sleep`) | Chained-Promise FIFO Mutex | **Zero CPU spin & zero lock-theft races** |
-| **Concurrent Redundant Calls** | 50× redundant LLM/API invocations | Deduplicated down to 1 call | **Up to 98% token & cost savings** |
-
----
-
-## 🌍 Real-World Use Cases
-
-| Use Case | How Agent Diaries Solves It |
-|---|---|
-| 🌐 **Browser Agents** | Playwright/Puppeteer swarms deduplicate URL visits so identical web pages are never scraped twice. |
-| 🔬 **Research Agents** | Multi-agent swarms researching 100 topics execute exactly 1 LLM call per topic, preventing redundant synthesis. |
-| 🛡️ **GitHub Security Scanning** | 200 security bots scanning 50 repos execute exactly 50 scans, skipping 9,950 duplicate calls and saving $150+ in LLM tokens. |
-| 🔌 **MCP Server Swarms** | Model Context Protocol tools coordinate execution across agents without repeating expensive tool calls. |
-| 📚 **Multi-Agent RAG** | Vector retrieval and document embedding pipelines prevent duplicate index queries and chunk processing across workers. |
-
----
-
-## ❓ Why Not Redis?
-
-> "Can't I just build this with Redis?"
-
-Building coordination yourself requires writing distributed locks, Lua scripts, expiration handling, crash recovery, and result serialization.
-
-| Outcome | DIY with Redis | Agent Diaries |
-|---|---|---|
-| **Atomic Task Ownership** | Complex Lua scripts + `SET NX` | `diary.executeOnce()` |
-| **Crash-Safe Locks** | Manual dead-letter queue + cron cleanup | Built-in |
-| **Execution History** | Custom key schemas & TTL management | Built-in |
-| **Duplicate Interception** | Manual checks before every LLM call | Automatic |
-| **Zero Infrastructure Setup** | ❌ Requires Redis running | ✅ Works in-memory out of the box |
-| **Distributed Scale** | Manual backend wiring | 1 line to enable Redis / Postgres |
-
----
-
-## 📖 API Reference & Examples
-
-### Primary API (Start Here)
-
-`executeOnce()` handles claiming, executing, error handling, result saving, and cache lookup in a single call:
-
-```typescript
-const result = await diary.executeOnce(taskId, async () => {
-  return await expensiveFunction();
-});
-```
-
----
-
-### Bounded Memory Caching with `LruMemoryProvider`
-
-Wrap any cache provider with an LRU layer to enforce strict memory bounds:
-
-```typescript
-import { StorageManager, MemoryCacheProvider } from "@agent-diaries/core";
-import { LruMemoryProvider } from "@agent-diaries/core/memory";
-
-// Initialize with a maximum capacity (or configure via AG_DIARIES_CACHE_SIZE env var)
-const boundedCache = new LruMemoryProvider(new MemoryCacheProvider(), 1000);
-
-const storage = new StorageManager({
-  cache: boundedCache,
-});
-
-// Cache writes support optional TTL (in milliseconds)
-await boundedCache.set("agent:context:101", { state: "active" }, 60_000);
-```
-
----
-
-### Binary MessagePack Serialization (`codec`)
-
-For high-frequency telemetry, binary persistence, or network streaming of complex agent records:
-
-```typescript
-import { encode, decode } from "@agent-diaries/core";
-
-// Fast binary encoding to Uint8Array
-const tracePayload = {
-  workflowId: "wf-9812",
-  agentId: "summarizer",
-  timestamp: Date.now(),
-  metadata: { tokensUsed: 1420, model: "gemini-2.5-flash" },
-};
-
-const binaryData: Uint8Array = encode(tracePayload);
-
-// Binary decoding back to typed object
-const decoded = decode<typeof tracePayload>(binaryData);
-console.log(decoded.workflowId); // "wf-9812"
-```
-
----
-
-### Advanced Manual Lifecycle Control
-
-When you need granular control over the lifecycle:
-
-```typescript
-// 1. Manually claim task
-const claimed = await diary.claimTask("task-id");
-
-if (claimed) {
-  try {
-    const result = await doWork();
-    // 2. Complete task & store result
-    await diary.writeTaskResult("task-id", result);
-  } catch (err) {
-    await diary.failTask("task-id", err.message);
+async function fetchArticle(url: string): Promise<string> {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Request failed: ${response.status}`);
   }
-} else {
-  // 3. Retrieve existing result from winning agent
-  const cached = await diary.getTaskResult("task-id");
+  return response.text();
+}
+
+const article = await diary.executeOnce(
+  "fetch:example.com/article-123",
+  () => fetchArticle("https://example.com/article-123"),
+);
+
+console.log(article);
+```
+
+`executeOnce` checks for a saved result using the task key. If it finds a result that has not expired, it returns that result. Otherwise, it runs the function and saves its result. Calls using the same diary and storage are coordinated by the storage lock.
+
+Choose keys that identify the work, including any inputs that should make it a different task. For example, `fetch:article-123` and `fetch:article-456` are separate tasks.
+
+### Set an expiration time
+
+Use a TTL when the result becomes stale. TTL values are in milliseconds. The per-call value overrides `defaultTtlMs`.
+
+```ts
+const diary = new AgentDiary({
+  agentId: "market-researcher",
+  defaultTtlMs: 60 * 60 * 1000, // one hour
+});
+
+const headlines = await diary.executeOnce(
+  "headlines:technology",
+  () => fetchTechnologyHeadlines(),
+  { ttlMs: 5 * 60 * 1000 }, // refresh this result after five minutes
+);
+```
+
+## Common use cases
+
+### 1. Process a webhook or queue message once per event
+
+Queue systems may deliver the same message more than once. Use the event ID as the diary key so a redelivery can reuse the completed result.
+
+```ts
+import { AgentDiary } from "@agent-diaries/core";
+
+const diary = new AgentDiary({ agentId: "invoice-worker" });
+
+interface InvoiceEvent {
+  id: string;
+  invoiceId: string;
+}
+
+async function handleInvoiceEvent(event: InvoiceEvent) {
+  return diary.executeOnce(`invoice-event:${event.id}`, async () => {
+    const invoice = await loadInvoice(event.invoiceId);
+    const message = await draftInvoiceSummary(invoice);
+
+    // Use the same key with the email provider's idempotency feature if it has one.
+    await sendInvoiceEmail(invoice.customerEmail, message, {
+      idempotencyKey: `invoice-event:${event.id}`,
+    });
+
+    return `Sent invoice email for ${event.invoiceId}`;
+  });
 }
 ```
 
----
+This is useful for payment events, email notifications, and background jobs. For an external side effect, also use the provider's idempotency support when available. The diary writes its result after the function completes, so a process can stop after the provider acts but before the result is saved.
 
-### Batch Operations
+### 2. Avoid repeating research across agents
 
-```typescript
-const newTasks     = await diary.filterNewTasks(taskList);
-const claimedList  = await diary.batchClaimTasks(taskTitles);
-```
-
----
-
-### Distributed Backends (Redis, PostgreSQL, MongoDB, SQLite)
-
-Switch from in-memory to Redis or PostgreSQL when scaling to distributed nodes:
-
-```typescript
-import { StorageManager } from "@agent-diaries/core";
-import { RedisCacheProvider, RedisLockProvider } from "@agent-diaries/core/redis";
-
-const storageManager = new StorageManager({
-  cache: new RedisCacheProvider(redisClient),
-  lock: new RedisLockProvider(redisClient),
-});
-
-const diary = new AgentDiary({ agentId: "distributed-agent", storageManager });
-```
-
----
-
-## 📊 Performance Metrics & Monitoring
-
-The library ships with a lightweight **MetricsEngine** that records key operational counters (workflow successes/failures, cache hits/misses, etc.). You can plug any metrics exporter (Prometheus, StatsD, OpenTelemetry) by subscribing to the `MetricsEngine` events.
-
-### Example: Exporting to Prometheus
+Several workers may be asked to research the same topic. Use one shared key for the research task and a TTL that matches how quickly the answer gets stale.
 
 ```ts
-import { MetricsEngine } from "@agent-diaries/core";
-import client from "prom-client";
+const diary = new AgentDiary({ agentId: "research-swarm" });
 
-const register = new client.Registry();
-const workflowSuccess = new client.Counter({
-  name: "agent_diaries_workflow_success_total",
-  help: "Total successful workflow executions",
-});
-register.registerMetric(workflowSuccess);
+async function research(topic: string): Promise<string> {
+  const key = `research:${topic.trim().toLowerCase()}`;
 
-const metricsEngine = new MetricsEngine(/* repository instance */);
+  const summary = await diary.executeOnce(
+    key,
+    async () => {
+      const sources = await searchWeb(topic);
+      return summarizeSources(sources);
+    },
+    { ttlMs: 30 * 60 * 1000 }, // research can be refreshed after 30 minutes
+  );
 
-metricsEngine.on("recorded", ({ name, value }) => {
-  if (name === "workflow_success_count") workflowSuccess.inc(value);
-  if (name === "workflow_failure_count") workflowFailure.inc(value);
-  if (name === "cache_hit_count") cacheHit.inc(value);
-  if (name === "cache_miss_count") cacheMiss.inc(value);
-});
+  return summary ?? "No summary was returned";
+}
 
-// expose HTTP endpoint
-import http from "http";
-http.createServer(async (_, res) => {
-  res.setHeader("Content-Type", register.contentType);
-  res.end(await register.metrics());
-}).listen(9464);
+const topics = ["battery recycling", "grid storage"];
+const summaries = await Promise.all(topics.map(research));
 ```
 
-> **Tip:** The `MetricsEngine` emits a generic `recorded` event for every metric you record, letting you map names to your own monitoring schema.
+If agents run in different processes or machines, give each instance a shared Redis or PostgreSQL adapter. Separate in-memory or local-file stores do not coordinate across hosts.
 
----
+### 3. Deduplicate repeated support-ticket analysis
 
-## 📚 Advanced Documentation
+For queue redelivery, key by ticket ID so retries of the same ticket share a result. If the goal is instead to reuse a general answer for similar issues, build a normalized key from the issue category and relevant text, and make sure that grouping is safe for your product.
 
-- [Architecture & Design](./docs/architecture.md) — How in-memory locks, distributed mutexes, and storage facades work
-- [Workflow Coordinator](./docs/advanced.md) — Enterprise multi-step pipeline orchestration
-- [Distributed Tracing](./docs/tracing.md) — OpenTelemetry-style span tracking and metrics
-- [Plugin Framework](./docs/plugins.md) — Custom storage adapters and middleware
-- [Benchmarks & Performance](./BENCHMARKS.md) — Comprehensive latency and throughput methodology
+```ts
+interface SupportTicket {
+  id: string;
+  message: string;
+  category: string;
+}
 
----
+const diary = new AgentDiary({
+  agentId: "support-triage",
+  maxHistory: 2_000,
+});
 
-## 📄 License
+async function triage(ticket: SupportTicket): Promise<string> {
+  const result = await diary.executeOnce(
+    `ticket:${ticket.id}:triage-v1`,
+    () => classifyAndDraftReply(ticket),
+    { ttlMs: 24 * 60 * 60 * 1000 },
+  );
 
-MIT © [swapwarick_n](https://github.com/swapwarick)
+  return result ?? "Ticket was not analyzed";
+}
+```
+
+Version the key (for example, `triage-v2`) when a prompt or business rule change should cause work to run again.
+
+### 4. Filter a batch before scheduling work
+
+For a queue or scheduled job that manages claims itself, `filterNewTasks` can remove items already recorded in the diary. If multiple workers may claim the same item, use `claimTask` as the atomic claim step.
+
+```ts
+const diary = new AgentDiary({ agentId: "document-indexer" });
+
+const documents = [
+  { title: "document:101", url: "https://example.com/101" },
+  { title: "document:102", url: "https://example.com/102" },
+];
+
+const unseen = await diary.filterNewTasks(documents);
+
+for (const document of unseen) {
+  const claimed = await diary.claimTask(document.title);
+  if (!claimed) continue;
+
+  try {
+    const text = await fetchArticle(document.url);
+    await indexDocument(text);
+    await diary.writeTaskResult(document.title, "indexed");
+  } catch (error) {
+    await diary.failTask(
+      document.title,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+```
+
+`filterNewTasks` is a convenience filter, not a reservation. The later `claimTask` call is what attempts to claim an item under the configured storage lock.
+
+### 5. Cache a LangChain tool result
+
+The LangChain integration wraps tools with the same diary-based result reuse. This is useful for searches and other read-only tools where repeating the same input should return the same recent result.
+
+```ts
+import { DeduplicatedTool } from "@agent-diaries/core/langchain";
+
+const cachedSearch = new DeduplicatedTool(searchTool, {
+  agentId: "product-research",
+  ttlMs: 10 * 60 * 1000,
+});
+
+const results = await cachedSearch.invoke("current pricing for product X");
+```
+
+For tools with side effects, use a key that identifies the operation and rely on the target service's idempotency mechanisms as well.
+
+## Storage options
+
+The default local-file adapter is useful for development or a single machine. Use shared storage when separate processes need to see the same task records and coordinate through a shared lock.
+
+### Redis
+
+Install the optional client:
+
+```bash
+npm install ioredis
+```
+
+```ts
+import Redis from "ioredis";
+import { AgentDiary, RedisStorage } from "@agent-diaries/core";
+
+const redis = new Redis(process.env.REDIS_URL);
+const diary = new AgentDiary({
+  agentId: "researcher",
+  storage: new RedisStorage({
+    redis,
+    prefix: "my-app:",
+    globalTtlMs: 7 * 24 * 60 * 60 * 1000, // optional: expire stored diary data after a week
+  }),
+});
+```
+
+### PostgreSQL
+
+Install the optional client:
+
+```bash
+npm install pg
+npm install --save-dev @types/pg
+```
+
+```ts
+import { Pool } from "pg";
+import { AgentDiary, PostgresStorage } from "@agent-diaries/core";
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const diary = new AgentDiary({
+  agentId: "researcher",
+  storage: new PostgresStorage({ pool }),
+});
+
+// Close the pool during application shutdown.
+await pool.end();
+```
+
+SQLite and MongoDB adapters are also available. Their database drivers are optional peer dependencies. See [`src/adapters`](./src/adapters) and the runnable [examples](./examples) for details.
+
+## Workflow checkpoints
+
+`WorkflowCoordinator.executeWorkflowSteps` saves each successful step result. If you retry the workflow with the same workflow ID and step IDs, completed steps are skipped and their results are passed to later steps.
+
+```ts
+import {
+  DiaryRepository,
+  MetricsRepository,
+  ProviderRepository,
+  StorageManager,
+  TimelineRepository,
+  TraceRepository,
+  WorkflowCoordinator,
+  WorkflowRepository,
+} from "@agent-diaries/core/core";
+
+// Share the same storage manager across the workflow repositories.
+const storage = new StorageManager();
+const coordinator = new WorkflowCoordinator(
+  new WorkflowRepository(storage),
+  new DiaryRepository(storage),
+  new TraceRepository(storage),
+  new TimelineRepository(storage),
+  new MetricsRepository(storage),
+  new ProviderRepository(),
+);
+
+const workflow = await coordinator.submitWorkflow("prepare-report", {
+  reportId: "monthly-2026-11",
+});
+
+const result = await coordinator.executeWorkflowSteps(
+  workflow.id,
+  "report-worker-1",
+  [
+    {
+      id: "load-data",
+      run: async (input: { reportId: string }) => loadReportData(input.reportId),
+    },
+    {
+      id: "write-report",
+      run: async (_input, previous) => {
+        const rows = previous["load-data"];
+        return renderReport(rows);
+      },
+    },
+  ],
+  { reportId: "monthly-2026-11" },
+);
+```
+
+Keep step IDs stable between attempts. Configure a persistence provider that supports workflow checkpoints if the results need to survive process restarts. A checkpoint is written after a step finishes, so use idempotency keys for external side effects inside a step too.
+
+## Integrations
+
+### MCP tools
+
+Adapt tool definitions from an MCP server and register them with `AgentRuntime`:
+
+```ts
+import { AgentRuntime } from "@agent-diaries/core/runtime";
+import { adaptMcpTools } from "@agent-diaries/core/adapters/mcp";
+
+const runtime = new AgentRuntime();
+for (const tool of adaptMcpTools(mcpClient, serverTools)) {
+  runtime.registerTool(tool);
+}
+
+await runtime.warmup();
+// Register an agent that uses these tools, then call runtime.run(...).
+```
+
+The adapter forwards cancellation signals and returns structured MCP content when available. Provide permission scopes in the tool definitions if your runtime uses permission checks.
+
+### Runtime limits and cancellation
+
+The runtime can cap concurrent runs and reject a run when the agent's estimated cost exceeds a configured limit.
+
+```ts
+import { AgentRuntime } from "@agent-diaries/core/runtime";
+
+const runtime = new AgentRuntime({
+  maxConcurrentRuns: 8,
+  maxEstimatedCostPerRunUSD: 0.05,
+  maxEstimatedSessionCostUSD: 2,
+});
+
+const controller = new AbortController();
+const pending = runtime.run("support-agent", ticket, {
+  signal: controller.signal,
+});
+
+// Call this when the request is cancelled by the caller.
+// controller.abort();
+
+const result = await pending;
+```
+
+Cost limits use the agent's estimate; they do not read actual provider billing data. The runtime session limit is local to that runtime instance.
+
+### OpenTelemetry
+
+The OpenTelemetry bridge forwards recorded spans to the OpenTelemetry API without making it a required dependency of the package. Install `@opentelemetry/api` in your application, then connect the bridge to the event bus and dispose it during shutdown. See the [tracing guide](./docs/tracing.md) for setup details.
+
+## Operational notes
+
+- Use stable, namespaced task keys. Include IDs and input versions where they affect the result.
+- Set a TTL for data that becomes stale, such as search results or current pricing.
+- Use the same shared storage configuration across workers that need to coordinate.
+- `executeOnce` records a result after the function completes. A crash between an external side effect and that write can allow the side effect to happen again on a later attempt.
+- Avoid storing secrets or unnecessary personal data in diary results. Treat stored data according to your application's retention and access policies.
+- Configure database and Redis connection lifecycle in the host application and close clients during shutdown.
+
+## Documentation and examples
+
+- [Runnable examples](./examples)
+- [Customer support example](./examples/customer-support)
+- [Research swarm example](./examples/research-swarm)
+- [GitHub security example](./examples/github-security)
+- [LangChain example](./examples/langchain-integration)
+- [Architecture](./docs/architecture.md)
+- [Advanced usage](./docs/advanced.md)
+- [LangChain guide](./docs/langchain.md)
+- [Tracing guide](./docs/tracing.md)
+- [Plugin guide](./docs/plugins.md)
+- [Benchmarks](./BENCHMARKS.md)
+
+## Development
+
+```bash
+npm install
+npm test
+npm run build
+```
+
+## License
+
+MIT. See [LICENSE](./LICENSE).

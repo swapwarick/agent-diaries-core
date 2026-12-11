@@ -6,9 +6,22 @@ import {
   MetricsRepository,
   ProviderRepository,
 } from "../repositories";
-import { WorkerRegistry, defaultWorkerRegistry } from "../workers/WorkerRegistry";
+import {
+  WorkerRegistry,
+  defaultWorkerRegistry,
+} from "../workers/WorkerRegistry";
 import { EventBus, defaultEventBus } from "../events/EventBus";
 import { WorkflowRecord } from "../../shared/types";
+
+/** One idempotently checkpointed unit in a resumable workflow. */
+export interface WorkflowStep<TContext = unknown> {
+  id: string;
+  run: (
+    context: TContext,
+    previousResults: Readonly<Record<string, unknown>>,
+    signal: AbortSignal,
+  ) => Promise<unknown>;
+}
 
 /**
  * Enterprise workflow coordinator orchestrating multi-agent workflow submissions, claims, execution, and state machine lifecycle transitions.
@@ -23,6 +36,7 @@ import { WorkflowRecord } from "../../shared/types";
  * ```
  */
 export class WorkflowCoordinator {
+  private readonly runningControllers = new Map<string, AbortController>();
   /**
    * Constructs a new WorkflowCoordinator.
    */
@@ -115,7 +129,7 @@ export class WorkflowCoordinator {
   async executeWorkflow<T>(
     workflowId: string,
     workerId: string,
-    fn: () => Promise<T>,
+    fn: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     const claimed = await this.claimWorkflow(workflowId, workerId);
     if (!claimed) {
@@ -123,15 +137,32 @@ export class WorkflowCoordinator {
     }
 
     const startTime = Date.now();
-    await this.timelineRepo.appendEvent({
-      workflowId,
-      type: "WORKFLOW_STARTED",
-      payload: { workerId },
-    });
-    await this.eventBus.emit("WorkflowStarted", { workflowId });
-
+    const controller = new AbortController();
+    this.runningControllers.set(workflowId, controller);
+    let checkingCancellation = false;
+    const cancellationPoller = setInterval(async () => {
+      if (checkingCancellation || controller.signal.aborted) return;
+      checkingCancellation = true;
+      try {
+        const workflow = await this.workflowRepo.getWorkflow(workflowId);
+        if (workflow?.state === "CANCELLED") controller.abort();
+      } catch {
+        // A transient read failure should not interrupt the active workflow.
+      } finally {
+        checkingCancellation = false;
+      }
+    }, 1_000);
     try {
-      const result = await fn();
+      await this.timelineRepo.appendEvent({
+        workflowId,
+        type: "WORKFLOW_STARTED",
+        payload: { workerId },
+      });
+      await this.eventBus.emit("WorkflowStarted", { workflowId });
+      const result = await fn(controller.signal);
+      if (controller.signal.aborted) {
+        throw new Error(`Workflow "${workflowId}" was cancelled.`);
+      }
       await this.workflowRepo.completeWorkflow(workflowId, result);
 
       const duration = Date.now() - startTime;
@@ -140,27 +171,122 @@ export class WorkflowCoordinator {
         type: "WORKFLOW_COMPLETED",
         payload: { durationMs: duration },
       });
-      await this.metricsRepo.recordMetric("workflow_execution_duration_ms", duration);
+      await this.metricsRepo.recordMetric(
+        "workflow_execution_duration_ms",
+        duration,
+      );
 
       return result;
     } catch (err: any) {
       const errorMessage = err?.message || String(err);
-      await this.workflowRepo.failWorkflow(workflowId, errorMessage);
-
-      await this.timelineRepo.appendEvent({
-        workflowId,
-        type: "WORKFLOW_FAILED",
-        payload: { error: errorMessage },
-      });
-      await this.metricsRepo.recordMetric("workflow_failed", 1);
+      if (!controller.signal.aborted) {
+        await this.workflowRepo.failWorkflow(workflowId, errorMessage);
+        await this.timelineRepo.appendEvent({
+          workflowId,
+          type: "WORKFLOW_FAILED",
+          payload: { error: errorMessage },
+        });
+        await this.metricsRepo.recordMetric("workflow_failed", 1);
+      }
 
       throw err;
+    } finally {
+      clearInterval(cancellationPoller);
+      this.runningControllers.delete(workflowId);
     }
+  }
+
+  /**
+   * Runs sequential workflow steps, persisting each successful output. If a workflow
+   * is retried after failure, successful steps are skipped and their outputs supplied
+   * to later steps. Step functions should still be idempotent around external effects.
+   */
+  async executeWorkflowSteps<TContext = unknown>(
+    workflowId: string,
+    workerId: string,
+    steps: WorkflowStep<TContext>[],
+    context?: TContext,
+  ): Promise<Record<string, unknown>> {
+    if (!steps.length)
+      throw new Error("A resumable workflow requires at least one step.");
+    const ids = new Set<string>();
+    for (const step of steps) {
+      if (!step.id?.trim() || typeof step.run !== "function")
+        throw new Error("Every workflow step requires an id and run function.");
+      if (ids.has(step.id))
+        throw new Error(`Duplicate workflow step id: "${step.id}".`);
+      ids.add(step.id);
+    }
+
+    return this.executeWorkflow(workflowId, workerId, async (signal) => {
+      const results: Record<string, unknown> = {};
+      for (const step of steps) {
+        const checkpoint = await this.workflowRepo.getCheckpoint(
+          workflowId,
+          step.id,
+        );
+        if (checkpoint?.status === "completed") {
+          results[step.id] = checkpoint.result;
+          continue;
+        }
+
+        await this.timelineRepo.appendEvent({
+          workflowId,
+          type: "WORKFLOW_STEP_STARTED",
+          payload: { stepId: step.id },
+        });
+        try {
+          const result = await step.run(context as TContext, results, signal);
+          await this.workflowRepo.saveCheckpoint({
+            workflowId,
+            stepId: step.id,
+            status: "completed",
+            result,
+            updatedAt: Date.now(),
+          });
+          results[step.id] = result;
+          await this.timelineRepo.appendEvent({
+            workflowId,
+            type: "WORKFLOW_STEP_COMPLETED",
+            payload: { stepId: step.id },
+          });
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          await this.workflowRepo.saveCheckpoint({
+            workflowId,
+            stepId: step.id,
+            status: "failed",
+            error: message,
+            updatedAt: Date.now(),
+          });
+          await this.timelineRepo.appendEvent({
+            workflowId,
+            type: "WORKFLOW_STEP_FAILED",
+            payload: { stepId: step.id, error: message },
+          });
+          throw error;
+        }
+      }
+      return results;
+    });
   }
 
   /** Gets workflow status by ID. */
   async getWorkflowStatus(workflowId: string): Promise<WorkflowRecord | null> {
-    const list = await this.workflowRepo.listWorkflowHistory({ id: workflowId });
+    const list = await this.workflowRepo.listWorkflowHistory({
+      id: workflowId,
+    });
     return list.length > 0 ? list[0] : null;
+  }
+
+  /** Marks a workflow as cancelled and records the cancellation in its timeline. */
+  async cancelWorkflow(workflowId: string): Promise<void> {
+    this.runningControllers.get(workflowId)?.abort();
+    await this.workflowRepo.cancelWorkflow(workflowId);
+    await this.timelineRepo.appendEvent({
+      workflowId,
+      type: "WORKFLOW_CANCELLED",
+    });
   }
 }

@@ -26,6 +26,16 @@ export interface WorkflowRecord {
   metadata?: Record<string, any>;
 }
 
+/** Durable result of a single workflow step, used to resume interrupted workflows. */
+export interface WorkflowCheckpoint {
+  workflowId: string;
+  stepId: string;
+  status: "completed" | "failed";
+  result?: unknown;
+  error?: string;
+  updatedAt: number;
+}
+
 export interface TaskRecord {
   title: string;
   signature: string;

@@ -47,6 +47,8 @@ export interface AgentLifecycleOptions {
    * @default 60_000 (60 seconds)
    */
   timeout?: number;
+  /** Cancels the run when the caller aborts this signal. */
+  signal?: AbortSignal;
   /**
    * Default maximum tool retry attempts forwarded to {@link ToolExecutor}.
    * Individual agent implementations may override this per tool call.
@@ -62,6 +64,8 @@ export interface AgentLifecycleOptions {
    * Parent workflow ID for correlation.
    */
   workflowId?: string;
+  /** Optional caller-supplied idempotency key; defaults to a new UUID per run. */
+  idempotencyKey?: string;
   /**
    * Arbitrary metadata forwarded to the {@link AgentContext}.
    */
@@ -107,6 +111,7 @@ export class AgentValidationError extends Error {
  */
 class DefaultAgentContext implements AgentContext {
   readonly traceId: string;
+  readonly idempotencyKey: string;
   readonly workflowId?: string;
   readonly agentId: string;
   readonly signal: AbortSignal;
@@ -118,6 +123,7 @@ class DefaultAgentContext implements AgentContext {
 
   constructor(opts: {
     traceId: string;
+    idempotencyKey: string;
     workflowId?: string;
     agentId: string;
     controller: AbortController;
@@ -126,6 +132,7 @@ class DefaultAgentContext implements AgentContext {
     metadata: Record<string, unknown>;
   }) {
     this.traceId = opts.traceId;
+    this.idempotencyKey = opts.idempotencyKey;
     this.workflowId = opts.workflowId;
     this.agentId = opts.agentId;
     this._controller = opts.controller;
@@ -201,7 +208,14 @@ export class AgentLifecycle {
 
     // ── Step 2: Build AbortController ─────────────────────────────────────
     const controller = new AbortController();
+    const callerAbort = () => controller.abort(opts.signal?.reason);
+    if (opts.signal?.aborted) callerAbort();
+    else opts.signal?.addEventListener("abort", callerAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), timeout);
+    const cleanup = () => {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", callerAbort);
+    };
 
     // ── Step 3: Scoped ToolRegistry ────────────────────────────────────────
     const requiredTools = agent.metadata.requiredTools ?? [];
@@ -214,6 +228,7 @@ export class AgentLifecycle {
     const traceId = randomUUID();
     const ctx = new DefaultAgentContext({
       traceId,
+      idempotencyKey: opts.idempotencyKey ?? randomUUID(),
       workflowId,
       agentId,
       controller,
@@ -227,12 +242,12 @@ export class AgentLifecycle {
     try {
       validationResult = agent.validate(input);
     } catch (err: any) {
-      clearTimeout(timer);
+      cleanup();
       throw new AgentValidationError(agentId, [err?.message ?? "validate() threw"]);
     }
 
     if (!validationResult.valid) {
-      clearTimeout(timer);
+      cleanup();
       throw new AgentValidationError(agentId, validationResult.errors ?? ["invalid input"]);
     }
 
@@ -259,7 +274,7 @@ export class AgentLifecycle {
         input,
         ctx,
       );
-      clearTimeout(timer);
+      cleanup();
 
       result = {
         ...raw,
