@@ -168,6 +168,11 @@ export interface ToolMetadata {
  * Carries tracing, cancellation, and workflow correlation information.
  */
 export interface ToolContext {
+  /**
+   * Stable key for making external side effects safe to retry. Tool implementations
+   * should forward it to services that support idempotency keys.
+   */
+  idempotencyKey?: string;
   /** Trace ID from the parent {@link TracingService} span. */
   traceId?: string;
   /** Workflow ID this tool execution belongs to. */

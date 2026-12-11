@@ -1,5 +1,6 @@
 import { Tool, ToolContext, ToolResult, ToolPermission } from "./contracts";
 import { EventBus } from "../core/events/EventBus";
+import { randomUUID } from "crypto";
 
 /**
  * Options controlling a single {@link ToolExecutor.run} call.
@@ -66,6 +67,7 @@ export class ToolExecutor {
     options: ToolExecutorOptions = {},
   ): Promise<ToolResult<TOut>> {
     const { maxRetries = 0, retryDelayMs = 500, grantedPermissions, eventBus } = options;
+    const idempotencyKey = context.idempotencyKey ?? randomUUID();
 
     // -----------------------------------------------------------------------
     // 1. Permission check
@@ -114,7 +116,7 @@ export class ToolExecutor {
       const merged = this.buildSignal(context.signal, timeoutMs);
 
       try {
-        const result = await tool.execute(input, { ...context, signal: merged.signal });
+        const result = await tool.execute(input, { ...context, idempotencyKey, signal: merged.signal });
         merged.cleanup();
         const finalResult: ToolResult<TOut> = {
           ...result,

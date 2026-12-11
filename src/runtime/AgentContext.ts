@@ -32,6 +32,8 @@ import type { RuntimeLogger } from "./RuntimeLogger";
  * ```
  */
 export interface AgentContext {
+  /** Stable key for correlating or deduplicating external side effects. */
+  readonly idempotencyKey: string;
   /**
    * Trace ID from the parent {@link TracingService} span.
    * Forward this to tool calls and nested operations for distributed tracing.
