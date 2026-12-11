@@ -3,6 +3,7 @@ import {
   TraceRecord,
   TimelineEvent,
   MetricRecord,
+  WorkflowCheckpoint,
 } from "../../shared/types";
 
 export interface CacheProvider {
@@ -24,6 +25,8 @@ export interface PersistenceProvider {
   saveWorkflow(workflow: WorkflowRecord): Promise<void>;
   getWorkflow(id: string): Promise<WorkflowRecord | null>;
   listWorkflows(filter?: Partial<WorkflowRecord>): Promise<WorkflowRecord[]>;
+  saveWorkflowCheckpoint?(checkpoint: WorkflowCheckpoint): Promise<void>;
+  getWorkflowCheckpoint?(workflowId: string, stepId: string): Promise<WorkflowCheckpoint | null>;
   deleteWorkflow?(id: string): Promise<boolean>;
 
   saveTrace(trace: TraceRecord): Promise<void>;
