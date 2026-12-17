@@ -16,11 +16,6 @@ async function simulateMultiAgentScrape() {
     { title: "Research Windsurf", url: "https://codeium.com/windsurf" },
     { title: "Research Claude Code", url: "https://anthropic.com" },
     { title: "Research Aider", url: "https://aider.chat" },
-    {
-      title: "Research GitHub Copilot",
-      url: "https://github.com/features/copilot",
-    },
-
     // Simulating a system glitch where the same tasks are dispatched again
     { title: "Research Cursor IDE", url: "https://cursor.sh" },
     { title: "Research Aider", url: "https://aider.chat" },
